@@ -382,15 +382,9 @@ class CalibrationTargetAdmin(HardwareAdmin):
 
 @admin.register(CalibrationSchedule)
 class CalibrationScheduleAdmin(HardwareAdmin):
-    list_display = ('configuration_type', 'scope', 'when', 'direct_submission', 'enabled',
-                    'sun_alt_start', 'sun_alt_end', 'proposal')
+    list_display = ('configuration_type', 'scope', 'when', 'enabled', 'sun_alt_start', 'sun_alt_end')
     list_select_related = ('configuration_type', 'instrument', 'telescope', 'instrument_type', 'site')
-    list_filter = ('enabled', 'direct_submission', 'when', 'configuration_type__code',
+    list_filter = ('enabled', 'when', 'configuration_type__code',
                    'site__code', 'instrument_type__code')
     search_fields = ('configuration_type__code', 'site__code', 'instrument_type__code',
-                     'telescope__code', 'instrument__code', 'proposal')
-
-    def scope(self, obj):
-        parts = [f'{field}: {getattr(obj, field)}' for field in obj.SCOPE_FIELDS
-                 if getattr(obj, f'{field}_id', None)]
-        return ', '.join(parts) or 'network default'
+                     'telescope__code', 'instrument__code')

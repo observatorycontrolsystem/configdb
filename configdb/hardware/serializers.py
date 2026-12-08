@@ -436,8 +436,8 @@ class CalibrationScheduleSerializer(serializers.ModelSerializer):
     class Meta:
         model = CalibrationSchedule
         fields = ('id', 'configuration_type', 'instrument', 'telescope', 'instrument_type', 'site',
-                  'enabled', 'when', 'direct_submission', 'sun_alt_start', 'sun_alt_end',
-                  'proposal', 'window_offset_minutes', 'window_count', 'window_length_minutes')
+                  'enabled', 'when', 'sun_alt_start', 'sun_alt_end', 'window_offset_minutes',
+                  'window_count', 'window_length_minutes')
         extra_kwargs = {
             'instrument': {'help_text': 'Instrument id. Instrument codes are only unique per telescope.'},
             'telescope': {'help_text': 'Telescope id. Telescope codes are only unique per enclosure.'},

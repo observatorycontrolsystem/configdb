@@ -769,45 +769,41 @@ class CalibrationScheduleResolutionTest(BaseHardwareTest):
 
     def _schedule(self, **kwargs):
         kwargs.setdefault('configuration_type', self.bias)
-        kwargs.setdefault('direct_submission', True)
         for field in CalibrationSchedule.SCOPE_FIELDS:
             kwargs.setdefault(field, None)
         return mixer.blend(CalibrationSchedule, **kwargs)
 
-    def _effective(self, direct=True, **kwargs):
-        return CalibrationSchedule.effective(self.instrument, self.bias, direct, **kwargs)
+    def _effective(self, **kwargs):
+        return CalibrationSchedule.effective(self.instrument, self.bias, **kwargs)
 
     def test_no_rows_returns_none(self):
         self.assertIsNone(self._effective())
 
     def test_network_default_applies_when_nothing_more_specific(self):
         row = self._schedule(sun_alt_start=-6.0)
-        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias, True), [row])
+        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias), [row])
 
     def test_deeper_location_wins(self):
         self._schedule(site=self.site, sun_alt_start=-6.0)
         by_telescope = self._schedule(telescope=self.telescope, sun_alt_start=-9.0)
-        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias, True)[0], by_telescope)
+        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias)[0], by_telescope)
         self.assertEqual(self._effective()['sun_alt_start'], -9.0)
 
     def test_any_location_beats_an_instrument_type_alone(self):
         by_type = self._schedule(instrument_type=self.instrument_type, sun_alt_start=-9.0)
         by_site = self._schedule(site=self.site, sun_alt_start=-6.0)
-        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias, True), [by_site, by_type])
+        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias), [by_site, by_type])
 
     def test_blank_values_inherit_from_the_next_level_out(self):
-        self._schedule(instrument_type=self.instrument_type, sun_alt_start=-6.0, sun_alt_end=-12.0,
-                       proposal='')
-        self._schedule(instrument=self.instrument, sun_alt_start=None, sun_alt_end=-10.0,
-                       proposal='calibrations')
+        self._schedule(instrument_type=self.instrument_type, sun_alt_start=-6.0, sun_alt_end=-12.0)
+        self._schedule(instrument=self.instrument, sun_alt_start=None, sun_alt_end=-10.0)
         settings = self._effective()
         self.assertEqual(settings['sun_alt_end'], -10.0)          # from the instrument row
-        self.assertEqual(settings['proposal'], 'calibrations')    # from the instrument row
         self.assertEqual(settings['sun_alt_start'], -6.0)         # inherited
 
     def test_rows_for_other_hardware_do_not_match(self):
         self._schedule(site=mixer.blend(Site, code='oth'))
-        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias, True), [])
+        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias), [])
 
     def test_a_disabled_row_yields_nothing(self):
         self._schedule(instrument_type=self.instrument_type, enabled=False)
@@ -822,7 +818,7 @@ class CalibrationScheduleResolutionTest(BaseHardwareTest):
     def test_instrument_type_qualifies_a_location_rather_than_competing_with_it(self):
         broad = self._schedule(site=self.site, sun_alt_start=-6.0)
         narrow = self._schedule(site=self.site, instrument_type=self.instrument_type, sun_alt_start=-9.0)
-        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias, True), [narrow, broad])
+        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias), [narrow, broad])
 
     def test_a_narrow_enabled_row_switches_on_a_broader_disabled_one(self):
         self._schedule(site=self.site, enabled=False)
@@ -832,9 +828,9 @@ class CalibrationScheduleResolutionTest(BaseHardwareTest):
     def test_twilight_specific_row_beats_both_at_the_same_scope(self):
         both = self._schedule(instrument_type=self.instrument_type, when=CalibrationSchedule.BOTH)
         evening = self._schedule(instrument_type=self.instrument_type, when=CalibrationSchedule.EVENING)
-        evening_rows = CalibrationSchedule.matching(self.instrument, self.bias, True,
+        evening_rows = CalibrationSchedule.matching(self.instrument, self.bias,
                                                     when=CalibrationSchedule.EVENING)
-        morning_rows = CalibrationSchedule.matching(self.instrument, self.bias, True,
+        morning_rows = CalibrationSchedule.matching(self.instrument, self.bias,
                                                     when=CalibrationSchedule.MORNING)
         self.assertEqual(evening_rows, [evening, both])
         self.assertEqual(morning_rows, [both])
@@ -842,28 +838,18 @@ class CalibrationScheduleResolutionTest(BaseHardwareTest):
     def test_a_night_row_and_a_both_row_do_not_cover_each_other(self):
         both = self._schedule(instrument_type=self.instrument_type, when=CalibrationSchedule.BOTH)
         night = self._schedule(instrument_type=self.instrument_type, when=CalibrationSchedule.NIGHT)
-        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias, True,
+        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias,
                                                       when=CalibrationSchedule.NIGHT), [night])
-        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias, True,
+        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias,
                                                       when=CalibrationSchedule.EVENING), [both])
-
-    def test_direct_and_queued_rows_coexist_and_do_not_merge(self):
-        direct = self._schedule(instrument_type=self.instrument_type, direct_submission=True,
-                                sun_alt_start=-9.9)
-        queued = self._schedule(instrument_type=self.instrument_type, direct_submission=False,
-                                sun_alt_start=-12.0)
-        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias, True), [direct])
-        self.assertEqual(CalibrationSchedule.matching(self.instrument, self.bias, False), [queued])
-        self.assertEqual(self._effective(True)['sun_alt_start'], -9.9)
-        self.assertEqual(self._effective(False)['sun_alt_start'], -12.0)
 
     def test_window_shape_inherits_like_any_other_value(self):
         """A narrower row can cap the number of windows without restating the rest."""
-        self._schedule(instrument_type=self.instrument_type, direct_submission=False, window_count=None,
+        self._schedule(instrument_type=self.instrument_type, window_count=None,
                        window_length_minutes=60, sun_alt_start=-12.0)
-        self._schedule(telescope=self.telescope, direct_submission=False, window_count=2,
+        self._schedule(telescope=self.telescope, window_count=2,
                        window_length_minutes=None, sun_alt_start=None)
-        got = self._effective(False)
+        got = self._effective()
         self.assertEqual(got['window_count'], 2)              # from the telescope row
         self.assertEqual(got['window_length_minutes'], 60)    # inherited
         self.assertEqual(got['sun_alt_start'], -12.0)         # inherited
@@ -877,6 +863,7 @@ class CalibrationScheduleValidationTest(BaseHardwareTest):
     def assertRejected(self, row, message):
         with self.assertRaises(ValidationError) as caught:
             row.clean()
+            row.validate_constraints()
         self.assertIn(message, ' '.join(caught.exception.messages))
 
     def test_more_than_one_location_is_rejected(self):
@@ -894,16 +881,18 @@ class CalibrationScheduleValidationTest(BaseHardwareTest):
         self.assertRejected(row, 'window_offset_minutes needs sun_alt_end')
 
     def test_an_offset_with_both_bounds_is_allowed(self):
-        CalibrationSchedule(configuration_type=self.bias, sun_alt_start=-9,
-                            sun_alt_end=-12, window_offset_minutes=10).clean()
+        row = CalibrationSchedule(configuration_type=self.bias, sun_alt_start=-9,
+                                  sun_alt_end=-12, window_offset_minutes=10)
+        row.clean()
+        row.validate_constraints()
 
-    def test_an_offset_can_inherit_its_dark_bound(self):
+    def test_an_offset_does_not_take_its_dark_bound_from_a_broader_row(self):
         mixer.blend(CalibrationSchedule, configuration_type=self.bias,
                     instrument_type=self.instrument_type, instrument=None, telescope=None,
-                    site=None, direct_submission=True, enabled=True, sun_alt_start=-9,
-                    sun_alt_end=-12, window_offset_minutes=None)
-        CalibrationSchedule(configuration_type=self.bias, instrument=self.instrument,
-                            window_offset_minutes=10).clean()
+                    site=None, enabled=True, sun_alt_start=-9, sun_alt_end=-12, window_offset_minutes=None)
+        row = CalibrationSchedule(configuration_type=self.bias, instrument=self.instrument,
+                                  window_offset_minutes=10)
+        self.assertRejected(row, 'window_offset_minutes needs sun_alt_end on the same row')
 
 
 class EffectiveScheduleEndpointTest(BaseHardwareTest):
@@ -916,7 +905,7 @@ class EffectiveScheduleEndpointTest(BaseHardwareTest):
 
     def _schedule(self, **kwargs):
         defaults = dict(configuration_type=self.bias, instrument_type=self.instrument_type,
-                        instrument=None, telescope=None, site=None, direct_submission=True,
+                        instrument=None, telescope=None, site=None,
                         when=CalibrationSchedule.BOTH, enabled=True)
         return mixer.blend(CalibrationSchedule, **{**defaults, **kwargs})
 
@@ -948,7 +937,9 @@ class EffectiveScheduleEndpointTest(BaseHardwareTest):
 
     def test_a_night_row_resolves_only_for_the_night(self):
         self._schedule(when=CalibrationSchedule.NIGHT, sun_alt_start=-12.0, sun_alt_end=-12.0)
-        self.assertEqual([row['when'] for row in self._schedules()], [CalibrationSchedule.NIGHT])
+        got = self._schedules()
+        self.assertEqual([row['when'] for row in got], [CalibrationSchedule.NIGHT])
+        self.assertFalse(got[0]['direct_submission'])
 
     def test_a_disabled_row_is_omitted(self):
         self._schedule(enabled=False)
@@ -978,7 +969,7 @@ class CalibrationScheduleApiTest(BaseHardwareTest):
         super().setUp()
         self.bias = mixer.blend(ConfigurationType, code='BIAS')
         self.key = dict(configuration_type=self.bias, instrument_type=self.instrument_type,
-                        when=CalibrationSchedule.BOTH, direct_submission=True)
+                        when=CalibrationSchedule.BOTH)
         self.row = CalibrationSchedule.objects.create(**self.key)
 
     def assertRejected(self, serializer, message):
@@ -992,7 +983,7 @@ class CalibrationScheduleApiTest(BaseHardwareTest):
     def test_the_api_rejects_a_duplicate(self):
         serializer = CalibrationScheduleSerializer(data={
             'configuration_type': 'BIAS', 'instrument_type': self.instrument_type.code,
-            'when': CalibrationSchedule.BOTH, 'direct_submission': True})
+            'when': CalibrationSchedule.BOTH})
         self.assertRejected(serializer, 'already exists')
 
     def test_a_patch_cannot_add_a_second_location(self):
@@ -1014,6 +1005,10 @@ class CalibrationScheduleApiTest(BaseHardwareTest):
         CalibrationSchedule.objects.create(configuration_type=self.bias, site=self.site)
         got = self.client.get('/calibrationschedules/', {'site': self.site.code}).json()['results']
         self.assertEqual([row['site'] for row in got], [self.site.code])
+
+    def test_an_unknown_code_is_rejected(self):
+        response = self.client.get('/calibrationschedules/', {'site': 'nope'})
+        self.assertEqual(response.status_code, 400)
 
 
 class ResolutionOrderTest(BaseHardwareTest):
@@ -1042,30 +1037,29 @@ class ResolutionOrderTest(BaseHardwareTest):
             for i, scope in enumerate(scopes):
                 for when in (CalibrationSchedule.EVENING, CalibrationSchedule.MORNING,
                              CalibrationSchedule.BOTH):
-                    for direct in (True, False):
-                        base = dict(instrument=None, telescope=None, instrument_type=None,
-                                    site=None)
-                        base.update(scope)
-                        row = mixer.blend(CalibrationSchedule, configuration_type=configuration_type,
-                                          when=when, direct_submission=direct, enabled=(i != 0),
-                                          window_count=i + 1, **base)
-                        self.pks[configuration_type.code, i, when, direct] = row.pk
+                    base = dict(instrument=None, telescope=None, instrument_type=None, site=None)
+                    base.update(scope)
+                    row = mixer.blend(CalibrationSchedule, configuration_type=configuration_type,
+                                      when=when, enabled=(i != 0), window_count=i + 1, **base)
+                    self.pks[configuration_type.code, i, when] = row.pk
 
     def test_rows_come_back_most_specific_first(self):
-        rows = CalibrationSchedule.all_rows()
+        rows = CalibrationSchedule.rows_by_configuration_type()
         for configuration_type in self.types:
-            for direct in (True, False):
-                for when in (CalibrationSchedule.EVENING, CalibrationSchedule.MORNING,
-                             CalibrationSchedule.BOTH):
-                    whens = [when] if when == CalibrationSchedule.BOTH else [when, CalibrationSchedule.BOTH]
-                    expected = [self.pks[configuration_type.code, i, w, direct]
-                                for i in self.EXPECTED_SCOPE_ORDER for w in whens]
-                    got = CalibrationSchedule.matching(self.instrument, configuration_type, direct,
-                                                       when=when, rows=rows)
-                    self.assertEqual([r.pk for r in got], expected)
+            for when in (CalibrationSchedule.EVENING, CalibrationSchedule.MORNING,
+                         CalibrationSchedule.BOTH):
+                whens = [when] if when == CalibrationSchedule.BOTH else [when, CalibrationSchedule.BOTH]
+                expected = [self.pks[configuration_type.code, i, w]
+                            for i in self.EXPECTED_SCOPE_ORDER for w in whens]
+                got = CalibrationSchedule.matching(self.instrument, configuration_type, when=when,
+                                                   rows=rows[configuration_type.pk])
+                self.assertEqual([r.pk for r in got], expected)
+                # Without rows, the database query must give the same answer.
+                got = CalibrationSchedule.matching(self.instrument, configuration_type, when=when)
+                self.assertEqual([r.pk for r in got], expected)
 
     def test_the_instrument_row_wins_over_a_disabled_network_row(self):
-        settings = CalibrationSchedule.effective(self.instrument, self.types[0], True,
+        settings = CalibrationSchedule.effective(self.instrument, self.types[0],
                                                  when=CalibrationSchedule.EVENING)
         self.assertEqual(settings['window_count'], 6)
 
@@ -1083,10 +1077,16 @@ class CalibrationTargetTest(BaseHardwareTest):
         serializer = CalibrationTargetSerializer(data=self._data(site=None))
         self.assertTrue(serializer.is_valid(), serializer.errors)
 
-    def test_season_dates_must_be_month_and_day(self):
-        serializer = CalibrationTargetSerializer(data=self._data(season_start='13-01', season_end='02-30'))
-        self.assertFalse(serializer.is_valid())
-        self.assertIn('season_start', serializer.errors)
+    def test_season_dates_must_be_real_days(self):
+        for bad in ('13-01', '02-30', '04-31', '1-05', '0101'):
+            for boundary in ('season_start', 'season_end'):
+                serializer = CalibrationTargetSerializer(data=self._data(**{boundary: bad}))
+                self.assertFalse(serializer.is_valid(), (boundary, bad))
+                self.assertEqual(set(serializer.errors), {boundary}, (boundary, bad))
+
+    def test_a_leap_day_is_a_valid_season_boundary(self):
+        serializer = CalibrationTargetSerializer(data=self._data(season_start='02-29', season_end='02-29'))
+        self.assertTrue(serializer.is_valid(), serializer.errors)
 
     def test_a_season_is_required(self):
         serializer = CalibrationTargetSerializer(data=self._data(season_start='', season_end=''))
@@ -1111,3 +1111,5 @@ class CalibrationTargetTest(BaseHardwareTest):
         got = self.client.get('/calibrationtargets/', {'configuration_type': 'SPECTRUM',
                                                        'site': self.site.code}).json()['results']
         self.assertEqual(sorted(t['name'] for t in got), ['HD 1', 'HD 3'])
+        got = self.client.get('/calibrationtargets/').json()['results']
+        self.assertEqual(len(got), 4)

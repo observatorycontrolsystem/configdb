@@ -195,18 +195,24 @@ class GenericModeViewSet(FilterableViewSet):
     filter_fields = ('name', 'code', 'schedulable')
 
 
+def code_filter(field, model, label, **kwargs):
+    """Filter by code, so an unknown code is a 400 rather than an empty list."""
+    return django_filters.ModelMultipleChoiceFilter(field_name=f'{field}__code', to_field_name='code',
+                                                    queryset=model.objects.all(), label=label, **kwargs)
+
+
 class CalibrationTargetFilter(django_filters.rest_framework.FilterSet):
-    configuration_type = django_filters.CharFilter(field_name='configuration_type__code',
-                                                   label='Configuration type code')
-    site = django_filters.CharFilter(method='filter_site',
-                                     label='Site code. Targets for every site are included.')
+    configuration_type = code_filter('configuration_type', ConfigurationType, 'Configuration type code')
+    site = code_filter('site', Site, 'Site code. Targets for every site are included.', method='filter_site')
 
     class Meta:
         model = CalibrationTarget
         fields = ['name', 'configuration_type', 'site']
 
     def filter_site(self, queryset, name, value):
-        return queryset.filter(Q(site__code=value) | Q(site__isnull=True))
+        if not value:
+            return queryset
+        return queryset.filter(Q(site__in=value) | Q(site__isnull=True))
 
 
 class CalibrationTargetViewSet(FilterableViewSet):
@@ -217,16 +223,14 @@ class CalibrationTargetViewSet(FilterableViewSet):
 
 
 class CalibrationScheduleFilter(django_filters.rest_framework.FilterSet):
-    configuration_type = django_filters.CharFilter(field_name='configuration_type__code',
-                                                   label='Configuration type code')
-    instrument_type = django_filters.CharFilter(field_name='instrument_type__code',
-                                                label='Instrument type code')
-    site = django_filters.CharFilter(field_name='site__code', label='Site code')
+    configuration_type = code_filter('configuration_type', ConfigurationType, 'Configuration type code')
+    instrument_type = code_filter('instrument_type', InstrumentType, 'Instrument type code')
+    site = code_filter('site', Site, 'Site code')
 
     class Meta:
         model = CalibrationSchedule
         fields = ['configuration_type', 'instrument', 'telescope', 'instrument_type', 'site',
-                  'enabled', 'when', 'direct_submission']
+                  'enabled', 'when']
 
 
 class CalibrationScheduleViewSet(FilterableViewSet):
@@ -264,13 +268,12 @@ class CalibrationScheduleViewSet(FilterableViewSet):
         ).distinct()
 
         whens = (CalibrationSchedule.EVENING, CalibrationSchedule.MORNING, CalibrationSchedule.NIGHT)
-        rows = CalibrationSchedule.all_rows()
+        rows = CalibrationSchedule.rows_by_configuration_type()
 
         resolved = []
-        for instrument, configuration_type, direct, when in product(
-                instruments, configuration_types, (True, False), whens):
+        for instrument, configuration_type, when in product(instruments, configuration_types, whens):
             settings = CalibrationSchedule.effective(
-                instrument, configuration_type, direct, when=when, rows=rows)
+                instrument, configuration_type, when=when, rows=rows[configuration_type.pk])
             if settings is None:
                 continue
             resolved.append({
@@ -279,7 +282,7 @@ class CalibrationScheduleViewSet(FilterableViewSet):
                 'telescope': str(instrument.telescope),
                 'state': instrument.state,
                 'configuration_type': configuration_type.code,
-                'direct_submission': direct,
+                'direct_submission': when != CalibrationSchedule.NIGHT,
                 'when': when,
                 **settings,
             })
