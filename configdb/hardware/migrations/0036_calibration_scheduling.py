@@ -266,7 +266,9 @@ class Migration(migrations.Migration):
         ),
         migrations.AddConstraint(
             model_name="calibrationschedule",
-            constraint=models.CheckConstraint(
+            # Django 4.2 names this argument `check`. Codacy's pylint resolves a newer
+            # Django, where it is `condition`.
+            constraint=models.CheckConstraint(  # pylint: disable=unexpected-keyword-arg,missing-kwoa
                 check=models.Q(
                     ("window_offset_minutes__isnull", True),
                     ("sun_alt_end__isnull", False),

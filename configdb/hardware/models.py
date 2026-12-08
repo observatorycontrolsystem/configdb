@@ -539,7 +539,9 @@ class CalibrationSchedule(BaseModel):
             # is no slack to delay its start into. Requiring both on the same row means
             # whichever row supplies an offset also supplies a bound, whatever is merged
             # around it.
-            models.CheckConstraint(
+            # Django 4.2 names this argument `check`. Codacy's pylint resolves a newer
+            # Django, where it is `condition`.
+            models.CheckConstraint(  # pylint: disable=unexpected-keyword-arg,missing-kwoa
                 check=Q(window_offset_minutes__isnull=True) | Q(sun_alt_end__isnull=False),
                 name='window_offset_needs_sun_alt_end',
                 violation_error_message='window_offset_minutes needs sun_alt_end on the same row.',
