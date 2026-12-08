@@ -251,7 +251,9 @@ class CalibrationScheduleViewSet(FilterableViewSet):
 
         `?site=<code>` is required, and an unknown site is a 404 so that a typo does
         not read as nothing scheduled. Combinations with no enabled row are omitted,
-        as are DISABLED instruments.
+        as are DISABLED instruments and configuration types the instrument type does
+        not support, so that a site-wide row reaches only the instruments that can
+        take it.
         """
         site_code = request.query_params.get('site')
         if not site_code:
@@ -267,11 +269,14 @@ class CalibrationScheduleViewSet(FilterableViewSet):
             calibrationschedule__isnull=False
         ).distinct()
 
+        supported = set(ConfigurationTypeProperties.objects.values_list('instrument_type', 'configuration_type'))
         whens = (CalibrationSchedule.EVENING, CalibrationSchedule.MORNING, CalibrationSchedule.NIGHT)
         rows = CalibrationSchedule.rows_by_configuration_type()
 
         resolved = []
         for instrument, configuration_type, when in product(instruments, configuration_types, whens):
+            if (instrument.instrument_type_id, configuration_type.pk) not in supported:
+                continue
             settings = CalibrationSchedule.effective(
                 instrument, configuration_type, when=when, rows=rows[configuration_type.pk])
             if settings is None:

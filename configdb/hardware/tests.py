@@ -886,6 +886,19 @@ class CalibrationScheduleValidationTest(BaseHardwareTest):
         row.clean()
         row.validate_constraints()
 
+    def test_a_twilight_window_must_start_at_the_higher_altitude(self):
+        for when in (CalibrationSchedule.EVENING, CalibrationSchedule.MORNING, CalibrationSchedule.BOTH):
+            for start, end in ((-18, -12), (-12, -12)):
+                row = CalibrationSchedule(configuration_type=self.bias, when=when,
+                                          sun_alt_start=start, sun_alt_end=end)
+                self.assertRejected(row, 'sun_alt_start must be higher than sun_alt_end')
+
+    def test_a_night_window_may_close_at_any_altitude(self):
+        row = CalibrationSchedule(configuration_type=self.bias, when=CalibrationSchedule.NIGHT,
+                                  sun_alt_start=-12, sun_alt_end=-15)
+        row.clean()
+        row.validate_constraints()
+
     def test_an_offset_does_not_take_its_dark_bound_from_a_broader_row(self):
         mixer.blend(CalibrationSchedule, configuration_type=self.bias,
                     instrument_type=self.instrument_type, instrument=None, telescope=None,
@@ -901,6 +914,7 @@ class EffectiveScheduleEndpointTest(BaseHardwareTest):
     def setUp(self):
         super().setUp()
         self.bias = mixer.blend(ConfigurationType, code='BIAS')
+        mixer.blend(ConfigurationTypeProperties, configuration_type=self.bias, instrument_type=self.instrument_type)
         self.url = reverse('calibrationschedule-effective')
 
     def _schedule(self, **kwargs):
@@ -955,6 +969,11 @@ class EffectiveScheduleEndpointTest(BaseHardwareTest):
 
     def test_another_site_is_not_included(self):
         self._schedule(site=mixer.blend(Site, code='oth'), instrument_type=None)
+        self.assertEqual(self._schedules(), [])
+
+    def test_a_site_row_skips_instruments_that_do_not_support_the_type(self):
+        self._schedule(configuration_type=mixer.blend(ConfigurationType, code='SPECTRUM'),
+                       site=self.site, instrument_type=None, when=CalibrationSchedule.NIGHT)
         self.assertEqual(self._schedules(), [])
 
     def test_a_disabled_instrument_is_omitted(self):

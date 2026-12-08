@@ -546,6 +546,14 @@ class CalibrationSchedule(BaseModel):
                 name='window_offset_needs_sun_alt_end',
                 violation_error_message='window_offset_minutes needs sun_alt_end on the same row.',
             ),
+            # A night window opens when the sun sets through sun_alt_start and closes when it
+            # rises through sun_alt_end, so any pair works there. The submitter checks merged bounds.
+            models.CheckConstraint(  # pylint: disable=unexpected-keyword-arg,missing-kwoa
+                check=(Q(when='NIGHT') | Q(sun_alt_start__isnull=True) | Q(sun_alt_end__isnull=True)
+                       | Q(sun_alt_start__gt=F('sun_alt_end'))),
+                name='twilight_sun_alt_start_above_end',
+                violation_error_message='sun_alt_start must be higher than sun_alt_end, except on a NIGHT row.',
+            ),
         ]
 
     def clean(self):

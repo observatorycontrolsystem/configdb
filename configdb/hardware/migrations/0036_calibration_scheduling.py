@@ -278,4 +278,18 @@ class Migration(migrations.Migration):
                 violation_error_message="window_offset_minutes needs sun_alt_end on the same row.",
             ),
         ),
+        migrations.AddConstraint(
+            model_name="calibrationschedule",
+            constraint=models.CheckConstraint(  # pylint: disable=unexpected-keyword-arg,missing-kwoa
+                check=models.Q(
+                    ("when", "NIGHT"),
+                    ("sun_alt_start__isnull", True),
+                    ("sun_alt_end__isnull", True),
+                    ("sun_alt_start__gt", models.F("sun_alt_end")),
+                    _connector="OR",
+                ),
+                name="twilight_sun_alt_start_above_end",
+                violation_error_message="sun_alt_start must be higher than sun_alt_end, except on a NIGHT row.",
+            ),
+        ),
     ]
