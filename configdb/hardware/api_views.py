@@ -203,13 +203,14 @@ def code_filter(field, model, label, **kwargs):
 
 class CalibrationTargetFilter(django_filters.rest_framework.FilterSet):
     configuration_type = code_filter('configuration_type', ConfigurationType, 'Configuration type code')
-    site = code_filter('site', Site, 'Site code. Targets for every site are included.', method='filter_site')
+    site = code_filter('site', Site, 'Site code', method='filter_site')
 
     class Meta:
         model = CalibrationTarget
         fields = ['name', 'configuration_type', 'site']
 
     def filter_site(self, queryset, name, value):
+        # An absent ?site= cleans to an empty QuerySet, which FilterMethod's empty check does not catch.
         if not value:
             return queryset
         return queryset.filter(Q(site__in=value) | Q(site__isnull=True))

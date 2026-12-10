@@ -139,7 +139,7 @@ class Migration(migrations.Migration):
                             ("NIGHT", "Night"),
                         ],
                         default="BOTH",
-                        help_text="Which twilight this run belongs to. NIGHT is for a run spread across the night, from the evening twilight to the morning one. BOTH covers evening and morning, not night. Twilight runs are placed directly and take the slot. Night runs are queued for the scheduler.",
+                        help_text="Which twilight this run belongs to. NIGHT is for a run spread across the night, from the evening twilight to the morning one. BOTH covers evening and morning, not night. Twilight runs are directly added to the schedule. Night runs are submitted as requests and scheduled by the scheduler.",
                         max_length=8,
                     ),
                 ),
