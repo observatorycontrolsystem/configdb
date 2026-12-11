@@ -1,6 +1,10 @@
 import datetime
+from collections import defaultdict
 
+from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import F, Q, Value
+from django.db.models.functions import Coalesce
 from django.core.validators import MinValueValidator, MaxValueValidator
 
 class BaseModel(models.Model):
@@ -402,3 +406,238 @@ class Instrument(BaseModel):
 
     def __str__(self):
         return '{0}.{1}'.format(self.telescope, self.code)
+
+
+def validate_month_day(value):
+    try:
+        if len(value) != 5:
+            raise ValueError
+        # A leap year, so that 02-29 is accepted.
+        datetime.datetime.strptime(f'2000-{value}', '%Y-%m-%d')
+    except ValueError:
+        raise ValidationError(f'{value} is not a date. Use MM-DD, month then day, for example 12-31 for '
+                              f'31 December.')
+
+
+class CalibrationTarget(BaseModel):
+    name = models.CharField(max_length=200, help_text='Target name')
+    ra = models.FloatField(
+        validators=[MinValueValidator(0.0), MaxValueValidator(360.0)],
+        help_text='Right ascension in degrees'
+    )
+    dec = models.FloatField(
+        validators=[MinValueValidator(-90.0), MaxValueValidator(90.0)],
+        help_text='Declination in degrees'
+    )
+    proper_motion_ra = models.FloatField(null=True, blank=True, help_text='Proper motion in RA, mas/year')
+    proper_motion_dec = models.FloatField(null=True, blank=True, help_text='Proper motion in Dec, mas/year')
+    configuration_type = models.ForeignKey(ConfigurationType, on_delete=models.PROTECT,
+                                           help_text='Configuration type this target is used for')
+    site = models.ForeignKey(Site, null=True, blank=True, on_delete=models.CASCADE,
+                             help_text='Site this target is used at. Leave blank for every site.')
+    season_start = models.CharField(max_length=5, validators=[validate_month_day],
+                                    help_text='First day the target is used, as MM-DD (month then day). The '
+                                              'season may run across the new year. Use 01-01 to 12-31 '
+                                              'for all year.')
+    season_end = models.CharField(max_length=5, validators=[validate_month_day],
+                                  help_text='Last day the target is used, inclusive, as MM-DD (month then day), '
+                                            'for example 12-31 for 31 December.')
+    config = models.JSONField(
+        default=dict, blank=True,
+        help_text='Per-target overrides such as exposure time, slit, max airmass and acquire radius.'
+    )
+
+    def __str__(self):
+        return f'{self.name} ({self.configuration_type_id})'
+
+
+class CalibrationSchedule(BaseModel):
+    """
+    When a calibration for one configuration type is taken, and with what settings.
+
+    Scope has two independent axes. A location, being at most one of instrument,
+    telescope or site, and an optional instrument_type qualifier. A lookup takes
+    the most specific row that matches and fills any value left blank from the
+    next row out.
+
+    Location is ranked first, so a row naming a site beats one naming only an
+    instrument type. That is what lets operations stop a calibration at one site
+    without editing the network-wide defaults.
+    """
+
+    EVENING = 'EVENING'
+    MORNING = 'MORNING'
+    BOTH = 'BOTH'
+    NIGHT = 'NIGHT'
+    WHEN_CHOICES = ((EVENING, 'Evening'), (MORNING, 'Morning'), (BOTH, 'Both'), (NIGHT, 'Night'))
+
+    # Location axis, most specific first. At most one may be set on a row.
+    LOCATION_FIELDS = ('instrument', 'telescope', 'site')
+    SCOPE_FIELDS = LOCATION_FIELDS + ('instrument_type',)
+
+    configuration_type = models.ForeignKey(ConfigurationType, on_delete=models.PROTECT,
+                                           help_text='Configuration type to submit')
+
+    instrument = models.ForeignKey('Instrument', null=True, blank=True, on_delete=models.CASCADE,
+                                   help_text='Scope this row to a single instrument')
+    telescope = models.ForeignKey(Telescope, null=True, blank=True, on_delete=models.CASCADE,
+                                  help_text='Scope this row to a telescope, covering every instrument on it')
+    instrument_type = models.ForeignKey(InstrumentType, null=True, blank=True, on_delete=models.CASCADE,
+                                        help_text='Scope this row to an instrument type')
+    site = models.ForeignKey(Site, null=True, blank=True, on_delete=models.CASCADE,
+                             help_text='Scope this row to a site')
+
+    enabled = models.BooleanField(default=True, help_text='Uncheck to stop submitting without deleting the row')
+    when = models.CharField(max_length=8, choices=WHEN_CHOICES, default=BOTH,
+                            help_text='Which twilight this run belongs to. NIGHT is for a run spread across the night, '
+                            'from the evening twilight to the morning one. BOTH covers evening and morning, not '
+                            'night. Twilight runs are directly added to the schedule. Night runs are submitted as '
+                            'requests and scheduled by the scheduler.')
+
+    sun_alt_start = models.FloatField(
+        null=True, blank=True, validators=[MinValueValidator(-90), MaxValueValidator(90)],
+        help_text='Evening or night: the window opens as the sun sets through this altitude. '
+                  'Morning: it closes as the sun rises through it.'
+    )
+    sun_alt_end = models.FloatField(
+        null=True, blank=True, validators=[MinValueValidator(-90), MaxValueValidator(90)],
+        help_text='Evening: the window closes as the sun sets through this altitude. Morning: it '
+                  'opens as the sun rises through it. Night: it closes as the sun rises through it. '
+                  'Leave blank to anchor the window at sun_alt_start and size it by the length of the '
+                  'run instead.'
+    )
+    window_offset_minutes = models.IntegerField(
+        null=True, blank=True,
+        help_text='Delay the observing window opening this many minutes past the point sun_alt_start '
+                  'is reached. Needs sun_alt_end on the same row.'
+    )
+    window_count = models.IntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1)],
+        help_text='How many windows to offer. Leave blank to tile until sun_alt_end is reached.'
+    )
+    window_length_minutes = models.IntegerField(
+        null=True, blank=True, validators=[MinValueValidator(1)],
+        help_text='Length of each window. Leave blank for a single window spanning '
+                  'sun_alt_start to sun_alt_end.'
+    )
+
+    class Meta:
+        constraints = [
+            # Postgres treats NULLs as distinct and Django 4.2 has no nulls_distinct, so
+            # the nullable scope columns are coalesced for the constraint to bite.
+            models.UniqueConstraint(
+                F('configuration_type'),
+                Coalesce(F('instrument'), Value(0)),
+                Coalesce(F('telescope'), Value(0)),
+                Coalesce(F('instrument_type'), Value(0)),
+                Coalesce(F('site'), Value(0)),
+                F('when'),
+                name='unique_calibration_schedule_scope',
+                violation_error_message='A row with this configuration type, scope and when already exists.',
+            ),
+            # Without sun_alt_end the window is sized by the length of the run, so there
+            # is no slack to delay its start into. Requiring both on the same row means
+            # whichever row supplies an offset also supplies a bound, whatever is merged
+            # around it.
+            # Django 4.2 names this argument `check`. Codacy's pylint resolves a newer
+            # Django, where it is `condition`.
+            models.CheckConstraint(  # pylint: disable=unexpected-keyword-arg,missing-kwoa
+                check=Q(window_offset_minutes__isnull=True) | Q(sun_alt_end__isnull=False),
+                name='window_offset_needs_sun_alt_end',
+                violation_error_message='window_offset_minutes needs sun_alt_end on the same row.',
+            ),
+            # A night window opens when the sun sets through sun_alt_start and closes when it
+            # rises through sun_alt_end, so any pair works there. The submitter checks merged bounds.
+            models.CheckConstraint(  # pylint: disable=unexpected-keyword-arg,missing-kwoa
+                check=(Q(when='NIGHT') | Q(sun_alt_start__isnull=True) | Q(sun_alt_end__isnull=True)
+                       | Q(sun_alt_start__gt=F('sun_alt_end'))),
+                name='twilight_sun_alt_start_above_end',
+                violation_error_message='sun_alt_start must be higher than sun_alt_end, except on a NIGHT row.',
+            ),
+        ]
+
+    def clean(self):
+        locations = [f for f in self.LOCATION_FIELDS if getattr(self, f'{f}_id', None)]
+        if len(locations) > 1:
+            raise ValidationError(
+                f'Set at most one location. This row sets {", ".join(locations)}. '
+                f'An instrument type can be combined with any one of them.'
+            )
+
+    @property
+    def scope(self):
+        return ', '.join(f'{f}: {getattr(self, f)}' for f in self.SCOPE_FIELDS
+                         if getattr(self, f'{f}_id', None)) or 'network'
+
+    @property
+    def specificity(self):
+        """Sort key, lowest first. Location outranks the instrument type qualifier."""
+        location = next(
+            (i for i, f in enumerate(self.LOCATION_FIELDS) if getattr(self, f'{f}_id', None)),
+            len(self.LOCATION_FIELDS)
+        )
+        return (location, 0 if self.instrument_type_id else 1)
+
+    @classmethod
+    def rows_by_configuration_type(cls):
+        """
+        Every row, grouped by configuration type code.
+
+        The table holds a few hundred rows at most, so resolving a whole site
+        against this costs one query rather than one per combination.
+        """
+        grouped = defaultdict(list)
+        for row in cls.objects.all():
+            grouped[row.configuration_type_id].append(row)
+        return grouped
+
+    @classmethod
+    def matching(cls, instrument, configuration_type, when=BOTH, rows=None):
+        """
+        Rows that apply to this instrument, most specific first.
+
+        Disabled rows are included so that a narrow row can switch off what a
+        broader one turns on. effective() applies the enabled flag.
+
+        Pass `rows`, this configuration type's entry from rows_by_configuration_type(),
+        to resolve many instruments without a query each.
+        """
+        # A BOTH row covers the evening and morning twilights, not a night run.
+        if when == cls.NIGHT:
+            covering = {cls.NIGHT}
+        else:
+            covering = {when, cls.BOTH}
+        if rows is None:
+            rows = cls.objects.filter(configuration_type=configuration_type, when__in=covering)
+
+        scope = {
+            'instrument': instrument.pk,
+            'telescope': instrument.telescope_id,
+            'site': instrument.telescope.enclosure.site_id,
+            'instrument_type': instrument.instrument_type_id,
+        }
+        applicable = [row for row in rows if row.when in covering and all(
+            getattr(row, f'{f}_id') in (None, scope[f]) for f in cls.SCOPE_FIELDS)]
+        # A row naming this twilight beats one that covers both at the same scope.
+        return sorted(applicable, key=lambda r: (r.specificity, r.when == cls.BOTH))
+
+    @classmethod
+    def effective(cls, instrument, configuration_type, when=BOTH, rows=None):
+        """
+        Merged settings for this instrument, or None if nothing should be submitted.
+
+        Values come from the most specific row that sets them, so a per-instrument
+        row can override one setting and inherit the rest. The most specific row
+        also decides whether anything runs at all, so a site row with enabled off
+        suppresses an instrument type row that is on.
+        """
+        applicable = cls.matching(instrument, configuration_type, when, rows)
+        if not applicable or not applicable[0].enabled:
+            return None
+        value_fields = ('sun_alt_start', 'sun_alt_end', 'window_offset_minutes',
+                        'window_count', 'window_length_minutes')
+        return {field: next((getattr(r, field) for r in applicable if getattr(r, field) is not None), None)
+                for field in value_fields}
+
+    def __str__(self):
+        return f'{self.configuration_type_id} on {self.scope} ({self.when.lower()})'
